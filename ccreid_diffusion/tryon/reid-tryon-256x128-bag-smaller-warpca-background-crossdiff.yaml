@@ -1,0 +1,119 @@
+model:
+  base_learning_rate: 1.0e-04
+  target: tryon.tryon.LatentTryOnCrossDiffusion
+  params:
+    linear_start: 0.00085
+    linear_end: 0.0120
+    num_timesteps_cond: 1
+    log_every_t: 200
+    timesteps: 1000
+    first_stage_key: "jpg"
+    cond_stage_key: "sku_cloth_points"
+    background_key: "bg_img"
+    # diffusion_sku: False
+    # warp_using_body_points: True
+    image_size: 128
+    channels: 4
+    cond_stage_trainable: true   # Note: different from the one we trained before
+    conditioning_key: concat   # important
+    monitor: val/loss_simple_ema
+    scale_factor: 0.18215
+
+    scheduler_config: # 10000 warmup steps
+      target: ldm.lr_scheduler.LambdaLinearScheduler
+      params:
+        warm_up_steps: [ 1000 ] # NOTE for resuming. use 10000 if starting from scratch
+        cycle_lengths: [ 10000000000000 ] # incredibly large number to prevent corner cases
+        f_start: [ 1.e-6 ]
+        f_max: [ 1. ]
+        f_min: [ 1. ]
+
+    unet_config:
+      target: tryon.tryon.TryonCrossUnetModel #
+      params:
+        image_size: 128 # unused
+        in_channels: 16  #instead of 16 # 4 noise + 4 mask preson + 4 person key + 4 warp sku
+        out_channels: 4
+        model_channels: 320
+        attention_resolutions: [ 2, 1 ] # [2, 2, 1]
+        num_res_blocks: [ 3, 4, 4 ]
+        channel_mult: [ 1, 2, 4 ] #[ 1, 2, 4, 4 ]
+        # channel_mult: [ 1, 2, 4]
+        num_heads: 8
+        use_spatial_transformer: True
+        transformer_depth: 1
+        use_checkpoint: True
+        legacy: False
+
+    warp_stage_config:
+      target: tryon.encoders.WarpNet
+      params:
+        in_channels: 4
+        hint_channels: 4
+        model_channels: 320
+        attention_resolutions: [ 2, 1 ]
+        num_res_blocks: [3,4,4]
+        channel_mult: [ 1, 2, 4 ] 
+        num_heads: 8
+        use_spatial_transformer: True
+        transformer_depth: 1
+        use_checkpoint: True
+        with_decoder: True
+        context_dim: 320
+        use_body_points: True
+        diffusion_warp: False
+
+    first_stage_config:
+      target: ldm.models.autoencoder.AutoencoderKL
+      params:
+        ckpt_path: /dockerdata/path/projects/ControlNet-v1-1-nightly/models/v1-5-vae.ckpt
+        embed_dim: 4
+        monitor: val/rec_loss
+        ddconfig:
+          double_z: true
+          z_channels: 4
+          resolution: 256
+          in_channels: 3
+          out_ch: 3
+          ch: 128
+          ch_mult:
+          - 1
+          - 2
+          - 4
+          - 4
+          num_res_blocks: 2
+          attn_resolutions: []
+          dropout: 0.0
+        lossconfig:
+          target: torch.nn.Identity
+
+    cond_stage_config:
+      target: tryon.encoders.SpatialConditionEmbedder
+      params:
+        in_channels: 3 # unused
+        out_channels: 4
+
+
+data:
+  target: main.DataModuleFromConfig
+  params:
+      batch_size: 4
+      wrap: False
+      train:
+          target: tryon.p2p_dataset.PRCC_Dataset
+          params:
+              mode: train
+              dataroot: /dockerdata/path/datasets/prcc/rgb/train_tryon_whole
+              image_size: [256, 128]
+              n_pairs: 2
+              pose: openpose
+              ori_img: True
+
+lightning:
+  trainer:
+    max_epochs: 40
+    num_nodes: 1
+    strategy: 'ddp'
+    gpus: 4
+    accumulate_grad_batches: 8
+    reload_dataloaders_every_epoch: 1
